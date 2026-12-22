@@ -5,11 +5,15 @@ import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRTAnalyticSource from 'vtk.js/Sources/Filters/Sources/RTAnalyticSource';
+import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkImageMapper from 'vtk.js/Sources/Rendering/Core/ImageMapper';
+import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
+import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkCellPicker from 'vtk.js/Sources/Rendering/Core/CellPicker';
+import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import { areEquals } from 'vtk.js/Sources/Common/Core/Math';
 
@@ -75,6 +79,57 @@ it('Test vtkCellPicker image mapper', () => {
   expect(ijk[0]).toBe(64);
   expect(ijk[1]).toBe(75);
   expect(ijk[2], 'Make sure the class definition exists').toBe(12);
+
+  const plane = gc.registerResource(
+    vtkPlane.newInstance({ origin: [0, 0, 11], normal: [0, 0, -1] })
+  );
+  mapper.addClippingPlane(plane);
+  picker.pick(p, renderer);
+  expect(picker.getActors()).toHaveLength(0);
+
+  plane.setOrigin(0, 0, 13);
+  picker.pick(p, renderer);
+  expect(picker.getActors()).toEqual([actor]);
+
+  plane.setNormal(0, 0, 1);
+  picker.pick(p, renderer);
+  expect(picker.getActors()).toHaveLength(0);
+
+  gc.releaseResources();
+});
+
+it('Test vtkCellPicker on an image slice at an unclipped ray endpoint', () => {
+  const gc = testUtils.createGarbageCollector();
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(vtkRenderer.newInstance());
+  renderWindow.addRenderer(renderer);
+  renderWindow.addView(gc.registerResource(renderWindow.newAPISpecificView()));
+
+  const image = gc.registerResource(vtkImageData.newInstance());
+  image.setDimensions(5, 5, 5);
+  image.setSpacing(1, 1, 0.1);
+  const mapper = gc.registerResource(vtkImageMapper.newInstance());
+  mapper.setInputData(image);
+  mapper.setSlicingMode(SlicingMode.K);
+  mapper.setSlice(3);
+  const actor = gc.registerResource(vtkImageSlice.newInstance());
+  actor.setMapper(mapper);
+  renderer.addActor(actor);
+  renderer.resetCamera();
+
+  const picker = gc.registerResource(vtkCellPicker.newInstance());
+  const start = [2, 2, 0, 1];
+  const end = [2, 2, 0.3, 1];
+  picker.pick3DPoint(start, end, renderer);
+  expect(picker.getActors()).toEqual([actor]);
+
+  mapper.addClippingPlane(
+    gc.registerResource(
+      vtkPlane.newInstance({ origin: [0, 0, 0.1], normal: [0, 0, 1] })
+    )
+  );
+  picker.pick3DPoint(end, start, renderer);
+  expect(picker.getActors()).toEqual([actor]);
 
   gc.releaseResources();
 });
@@ -194,6 +249,121 @@ it('Test vtkCellPicker on quads', () => {
   const xyz = positions[0];
   const expectedPosition = [0.22548094716167097, 0.5, 0];
   expect(areEquals(xyz, expectedPosition)).toBeTruthy();
+
+  gc.releaseResources();
+});
+
+it('Test vtkCellPicker with mapper clipping planes', () => {
+  const gc = testUtils.createGarbageCollector();
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(vtkRenderer.newInstance());
+  renderWindow.addRenderer(renderer);
+  const view = gc.registerResource(renderWindow.newAPISpecificView());
+  view.setSize(300, 300);
+  renderWindow.addView(view);
+
+  const polyData = gc.registerResource(vtkPolyData.newInstance());
+  polyData
+    .getPoints()
+    .setData(
+      Float32Array.from([
+        -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1, -1, -1, 0, 1, -1, 0, 1, 1, 0,
+        -1, 1, 0,
+      ]),
+      3
+    );
+  polyData.getPolys().setData(Uint32Array.from([4, 0, 1, 2, 3, 4, 4, 5, 6, 7]));
+  const mapper = gc.registerResource(vtkMapper.newInstance());
+  mapper.setInputData(polyData);
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  renderer.addActor(actor);
+  renderer.resetCamera();
+
+  const picker = gc.registerResource(vtkCellPicker.newInstance());
+  const front = gc.registerResource(
+    vtkPlane.newInstance({ origin: [0, 0, 0.5], normal: [0, 0, -1] })
+  );
+  mapper.addClippingPlane(front);
+  picker.pick([150, 150, 0], renderer);
+  expect(picker.getCellId()).toBe(1);
+  expect(picker.getPickPosition()[2]).toBeCloseTo(0);
+
+  const back = gc.registerResource(
+    vtkPlane.newInstance({ origin: [0, 0, 0.25], normal: [0, 0, 1] })
+  );
+  mapper.addClippingPlane(back);
+  picker.pick([150, 150, 0], renderer);
+  expect(picker.getCellId()).toBe(-1);
+
+  back.setOrigin(0, 0, 0);
+  front.setOrigin(0, 0, 0);
+  picker.pick([150, 150, 0], renderer);
+  expect(picker.getCellId()).toBe(1);
+
+  back.setOrigin(0, 0, 0.75);
+  picker.pick([150, 150, 0], renderer);
+  expect(picker.getCellId()).toBe(-1);
+
+  actor.setScale(1, 1, 2);
+  actor.setPosition(0, 0, 2);
+  renderer.resetCamera();
+  front.setOrigin(0, 0, 2);
+  picker.pick([150, 150, 0], renderer);
+  expect(picker.getCellId()).toBe(1);
+
+  front.setOrigin(0, 0, -10);
+  expect(
+    vtkCellPicker.clipLineWithPlane(
+      mapper,
+      actor.getMatrix(),
+      [0, 0, 2],
+      [0, 0, -1]
+    )
+  ).toMatchObject({ intersect: 0 });
+  picker.pick([150, 150, 0], renderer);
+  expect(picker.getCellId()).toBe(-1);
+
+  const lines = gc.registerResource(vtkPolyData.newInstance());
+  lines.setPoints(polyData.getPoints());
+  lines.getLines().setData(Uint32Array.from([4, 0, 2, 6, 4]));
+  mapper.setInputData(lines);
+  front.setOrigin(0, 0, 3);
+  picker.pick([150, 150, 0], renderer);
+  expect(picker.getPickedPositions()[0][2]).toBeCloseTo(2);
+
+  gc.releaseResources();
+});
+
+it('Test vtkCellPicker at a volume clipping plane', () => {
+  const gc = testUtils.createGarbageCollector();
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(vtkRenderer.newInstance());
+  renderWindow.addRenderer(renderer);
+  renderWindow.addView(gc.registerResource(renderWindow.newAPISpecificView()));
+
+  const source = gc.registerResource(vtkRTAnalyticSource.newInstance());
+  source.setWholeExtent(0, 4, 0, 4, 0, 4);
+  const mapper = gc.registerResource(vtkVolumeMapper.newInstance());
+  mapper.setInputConnection(source.getOutputPort());
+  const volume = gc.registerResource(vtkVolume.newInstance());
+  volume.setMapper(mapper);
+  renderer.addVolume(volume);
+  renderer.resetCamera();
+  const plane = gc.registerResource(
+    vtkPlane.newInstance({ origin: [0, 0, 2], normal: [0, 0, -1] })
+  );
+  mapper.addClippingPlane(plane);
+
+  const picker = gc.registerResource(vtkCellPicker.newInstance());
+  picker.setPickFromList(true);
+  picker.addPickList(volume);
+  picker.pick3DPoint([2, 2, 6, 1], [2, 2, -2, 1], renderer);
+  expect(picker.getPickPosition()[2]).toBeCloseTo(2);
+
+  plane.setOrigin(0, 0, 5);
+  picker.pick3DPoint([2, 2, 6, 1], [2, 2, -2, 1], renderer);
+  expect(picker.getPickedPositions()[0][2]).toBeCloseTo(3.5);
 
   gc.releaseResources();
 });

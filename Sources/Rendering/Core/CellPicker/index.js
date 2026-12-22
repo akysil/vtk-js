@@ -37,7 +37,7 @@ function clipLineWithPlane(mapper, matrix, p1, p2) {
 
     // If both distances are negative, both points are outside
     if (d1 < 0 && d2 < 0) {
-      return 0;
+      return outObj;
     }
 
     if (d1 < 0 || d2 < 0) {
@@ -173,26 +173,23 @@ function vtkCellPicker(publicAPI, model) {
 
   model.intersectWithLine = (p1, p2, tolerance, prop, mapper) => {
     let tMin = Number.MAX_VALUE;
-    let t1 = 0.0;
-    let t2 = 1.0;
 
     const vtkCellPickerPlaneTol = 1e-14;
 
-    const clipLine = clipLineWithPlane(
-      mapper,
-      model.transformMatrix,
-      p1,
-      p2,
-      t1,
-      t2
-    );
+    const matrix = prop.getMatrix();
+    const clipLine = clipLineWithPlane(mapper, matrix, p1, p2);
     if (mapper && !clipLine.intersect) {
       return Number.MAX_VALUE;
     }
 
+    let { t1, t2 } = clipLine;
     if (mapper.isA('vtkImageMapper') || mapper.isA('vtkImageArrayMapper')) {
       const pickData = mapper.intersectWithLineForCellPicking(p1, p2);
-      if (pickData) {
+      if (
+        pickData &&
+        (t1 === 0 || pickData.t >= t1) &&
+        (t2 === 1 || pickData.t <= t2)
+      ) {
         tMin = pickData.t;
         model.cellIJK = pickData.ijk;
         model.pCoords = pickData.pCoords;
@@ -224,18 +221,14 @@ function vtkCellPicker(publicAPI, model) {
     if (tMin < model.globalTMin) {
       model.globalTMin = tMin;
       if (
-        Math.abs(tMin - t1) < vtkCellPickerPlaneTol &&
-        clipLine.clippingPlaneId >= 0
+        Math.abs(tMin - clipLine.t1) < vtkCellPickerPlaneTol &&
+        clipLine.planeId >= 0
       ) {
         model.mapperPosition[0] = p1[0] * (1 - t1) + p2[0] * t1;
         model.mapperPosition[1] = p1[1] * (1 - t1) + p2[1] * t1;
         model.mapperPosition[2] = p1[2] * (1 - t1) + p2[2] * t1;
         const plane = [];
-        mapper.getClippingPlaneInDataCoords(
-          model.transformMatrix,
-          clipLine.clippingPlaneId,
-          plane
-        );
+        mapper.getClippingPlaneInDataCoords(matrix, clipLine.planeId, plane);
         vtkMath.normalize(plane);
         // Want normal outward from the planes, not inward
         model.mapperNormal[0] = -plane[0];
